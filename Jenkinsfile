@@ -1,12 +1,19 @@
 pipeline {
     agent any
-    tools { maven 'M2_HOME' }
+
+    environment {
+        JAVA_HOME  = '/usr/lib/jvm/java-21-openjdk-amd64'
+        MAVEN_HOME = '/usr/share/maven'
+        PATH       = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${env.PATH}"
+    }
+
     stages {
         stage('Checkout') {
             steps {
-                git branch: 'main', url: 'https://github.com/rebaiaziz100-gif/devops-gestion-projets.git'
+                checkout scm
             }
         }
+
         stage('Compile') {
             steps {
                 sh 'mvn compile'
