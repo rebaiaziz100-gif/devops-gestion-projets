@@ -7,7 +7,7 @@ pipeline {
         PATH         = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${env.PATH}"
 
         IMAGE        = 'backend-app:latest'
-        REGISTRY     = 'aaziz123456'
+        REGISTRY     = 'localhost:5000'
         NETWORK      = 'devops-net'
 
         DB_NAME      = 'gestion_projets'
@@ -36,11 +36,32 @@ pipeline {
             }
         }
 
+        stage('Registre prive') {
+            steps {
+                sh '''
+                    if ! docker start registry; then
+                      mkdir -p $HOME/registry/auth
+                      docker run --rm --entrypoint htpasswd httpd:2 \
+                        -Bbn "$DOCKER_CREDS_USR" "$DOCKER_CREDS_PSW" \
+                        > $HOME/registry/auth/htpasswd
+                      docker run -d -p 5000:5000 --restart=always \
+                        --name registry \
+                        -v $HOME/registry/auth:/auth \
+                        -e REGISTRY_AUTH=htpasswd \
+                        -e REGISTRY_AUTH_HTPASSWD_REALM=Registry \
+                        -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
+                        registry:2
+                      sleep 5
+                    fi
+                '''
+            }
+        }
+
         stage('Docker Push') {
             steps {
                 sh '''
                     echo "$DOCKER_CREDS_PSW" | \
-                      docker login -u "$DOCKER_CREDS_USR" \
+                      docker login $REGISTRY -u "$DOCKER_CREDS_USR" \
                       --password-stdin
                     docker tag $IMAGE $REGISTRY/$IMAGE
                     docker push $REGISTRY/$IMAGE
@@ -95,4 +116,3 @@ pipeline {
         }
     }
 }
-
