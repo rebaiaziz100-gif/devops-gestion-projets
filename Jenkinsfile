@@ -17,19 +17,23 @@ pipeline {
 
     stages {
         stage('Checkout') {
-            steps { checkout scm }
+            steps {
+                checkout scm
+            }
         }
 
         stage('Build & Test Maven') {
-            steps { sh 'mvn clean package -DskipTests' }
+            steps {
+                sh 'mvn clean package -DskipTests'
+            }
         }
 
         stage('Docker Build') {
-            steps { sh 'docker build -t $IMAGE .' }
+            steps {
+                sh 'docker build -t $IMAGE .'
+            }
         }
 
         stage('Docker Push') {
             steps {
-                withCredentials([usernamePassword(credentialsId: 'dockerhub-creds',
-                                                  usernameVariable: 'REG_USER',
-                                                  passwordVariable: 'REG_PASS')]) {
+                withCredentials([usernamePassword(credentialsId: 'dockerhub-creds', us
