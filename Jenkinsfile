@@ -2,37 +2,53 @@ pipeline {
     agent any
 
     environment {
-        JAVA_HOME    = '/usr/lib/jvm/java-21-openjdk-amd64'
-        MAVEN_HOME   = '/usr/share/maven'
-        PATH         = "${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${env.PATH}"
+        // --- Image Docker ---
+        IMAGE_NAME   = 'backend-app'
+        IMAGE_TAG    = 'latest'
 
+<<<<<<< HEAD
         IMAGE        = 'backend-app:latest'
         REGISTRY     = 'localhost:5000'
         NETWORK      = 'devops-net'
+=======
+        // --- Registre Docker privé (Docker Hub par défaut) ---
+        REGISTRY     = 'docker.io'
+        DOCKER_CREDS = 'dockerhub-credentials'   // ID du credential Jenkins (Username with password)
+>>>>>>> 6bc0bcf (Pipeline CD Docker)
 
-        DB_NAME      = 'gestion_projets'
-        DB_USER      = 'root'
-        DB_PASS      = 'root'
+        // --- MySQL ---
+        NETWORK        = 'devops-net'
+        MYSQL_DB       = 'springdb'
+        MYSQL_ROOT_PWD = 'root'
 
-        DOCKER_CREDS = credentials('dockerhub-creds')
+        // Port exposé sur la VM (8080 est déjà pris par Jenkins)
+        APP_PORT     = '8089'
     }
 
     stages {
-        stage('Checkout') {
+
+        stage('Git') {
             steps {
-                checkout scm
+                git branch: 'main',
+                    url: 'https://github.com/rebaiaziz100-gif/spring-boot-devops.git'
             }
         }
 
         stage('Build & Test Maven') {
             steps {
-                sh 'mvn clean package -DskipTests'
+                sh 'mvn clean package'
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true, testResults: 'target/surefire-reports/*.xml'
+                }
             }
         }
 
         stage('Docker Build') {
             steps {
-                sh 'docker build -t $IMAGE .'
+                sh 'docker build -t $IMAGE_NAME:$IMAGE_TAG .'
+                sh 'docker images | grep $IMAGE_NAME'
             }
         }
 
@@ -59,6 +75,7 @@ pipeline {
 
         stage('Docker Push') {
             steps {
+<<<<<<< HEAD
                 sh '''
                     echo "$DOCKER_CREDS_PSW" | \
                       docker login $REGISTRY -u "$DOCKER_CREDS_USR" \
@@ -66,53 +83,117 @@ pipeline {
                     docker tag $IMAGE $REGISTRY/$IMAGE
                     docker push $REGISTRY/$IMAGE
                 '''
+=======
+                withCredentials([usernamePassword(credentialsId: env.DOCKER_CREDS,
+                                                  usernameVariable: 'REG_USER',
+                                                  passwordVariable: 'REG_PASS')]) {
+                    sh '''
+                        echo "$REG_PASS" | docker login $REGISTRY -u "$REG_USER" --password-stdin
+                        docker tag  $IMAGE_NAME:$IMAGE_TAG $REGISTRY/$REG_USER/$IMAGE_NAME:$IMAGE_TAG
+                        docker push $REGISTRY/$REG_USER/$IMAGE_NAME:$IMAGE_TAG
+                    '''
+                }
+>>>>>>> 6bc0bcf (Pipeline CD Docker)
             }
         }
 
-        stage('Deploiement MySQL') {
+        stage('Déploiement MySQL') {
             steps {
                 sh '''
-                    docker network create $NETWORK || true
-                    docker start mysql || docker run -d \
-                      --name mysql \
-                      --network $NETWORK \
-                      -e MYSQL_ROOT_PASSWORD=$DB_PASS \
-                      -e MYSQL_DATABASE=$DB_NAME \
-                      -p 3306:3306 \
-                      mysql:8.0
-                    until docker exec mysql mysqladmin ping \
-                      -uroot -p$DB_PASS --silent; do
-                      echo "Attente MySQL..."
-                      sleep 3
+                    # Réseau commun mysql <-> backend-app
+                    docker network inspect $NETWORK >/dev/null 2>&1 || docker network create $NETWORK
+
+                    # Lancer MySQL (ou le redémarrer s'il existe déjà, pour garder les données)
+                    if [ -n "$(docker ps -aq -f name=^mysql$)" ]; then
+                        docker start mysql
+                        docker network connect $NETWORK mysql 2>/dev/null || true
+                    else
+                        docker run -d --name mysql \
+                            --network $NETWORK \
+                            -e MYSQL_ROOT_PASSWORD=$MYSQL_ROOT_PWD \
+                            -e MYSQL_DATABASE=$MYSQL_DB \
+                            -v mysql-data:/var/lib/mysql \
+                            mysql:8.0
+                    fi
+
+                    # Attendre que MySQL soit prêt
+                    for i in $(seq 1 30); do
+                        if docker exec mysql mysqladmin ping -h localhost -uroot -p"$MYSQL_ROOT_PWD" --silent; then
+                            echo "MySQL est prêt"
+                            exit 0
+                        fi
+                        sleep 2
                     done
+                    echo "MySQL n'a pas démarré à temps"
+                    exit 1
                 '''
             }
         }
 
-        stage('Deploiement backend-app') {
+        stage('Déploiement backend-app') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.DOCKER_CREDS,
+                                                  usernameVariable: 'REG_USER',
+                                                  passwordVariable: 'REG_PASS')]) {
+                    sh '''
+                        # 1. Arrêter et supprimer l'ancien conteneur s'il existe
+                        docker stop backend-app 2>/dev/null || true
+                        docker rm   backend-app 2>/dev/null || true
+
+                        # 2. Récupérer l'image publiée
+                        docker pull $REGISTRY/$REG_USER/$IMAGE_NAME:$IMAGE_TAG
+
+                        # 3. Lancer le nouveau conteneur
+                        docker run -d --name backend-app \
+                            --network $NETWORK \
+                            -p $APP_PORT:8080 \
+                            -e SPRING_DATASOURCE_URL="jdbc:mysql://mysql:3306/$MYSQL_DB?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true" \
+                            -e SPRING_DATASOURCE_USERNAME=root \
+                            -e SPRING_DATASOURCE_PASSWORD=$MYSQL_ROOT_PWD \
+                            $REGISTRY/$REG_USER/$IMAGE_NAME:$IMAGE_TAG
+                    '''
+                }
+            }
+        }
+
+        stage('Vérification') {
             steps {
                 sh '''
-                    docker stop backend-app || true
-                    docker rm backend-app || true
-                    docker pull $REGISTRY/$IMAGE
-                    docker run -d \
-                      --name backend-app \
-                      --network $NETWORK \
-                      -p 8089:8080 \
-                      -e SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/$DB_NAME \
-                      -e SPRING_DATASOURCE_USERNAME=$DB_USER \
-                      -e SPRING_DATASOURCE_PASSWORD=$DB_PASS \
-                      $REGISTRY/$IMAGE
-                '''
-            }
-        }
+                    # Attendre le démarrage de Spring Boot (max 2 min)
+                    for i in $(seq 1 24); do
+                        if docker logs backend-app 2>&1 | grep -q "Started"; then
+                            break
+                        fi
+                        sleep 5
+                    done
 
-        stage('Verification') {
-            steps {
-                sh 'sleep 30'
-                sh 'docker ps'
-                sh 'docker logs backend-app'
+                    echo "===== docker ps ====="
+                    docker ps
+
+                    echo "===== docker logs backend-app ====="
+                    docker logs backend-app
+
+                    # Échec du pipeline si un conteneur n'est pas lancé ou si le backend n'a pas démarré
+                    docker ps --filter "name=^mysql$"       --filter "status=running" | grep -q mysql
+                    docker ps --filter "name=^backend-app$" --filter "status=running" | grep -q backend-app
+                    docker logs backend-app 2>&1 | grep -q "Started"
+                '''
             }
         }
     }
+<<<<<<< HEAD
+=======
+
+    post {
+        always {
+            sh 'docker logout $REGISTRY || true'
+        }
+        success {
+            echo "Pipeline CD terminé avec succès : backend-app accessible sur le port ${APP_PORT}"
+        }
+        failure {
+            echo 'Le pipeline a échoué, voir les logs ci-dessus.'
+        }
+    }
+>>>>>>> 6bc0bcf (Pipeline CD Docker)
 }
