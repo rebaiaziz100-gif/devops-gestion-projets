@@ -66,14 +66,13 @@ pipeline {
         stage('Déploiement Docker Compose') {
             steps {
                 sh '''
-                    # Supprimer les anciens conteneurs lancés avec docker run (évite le conflit de noms)
-                    docker rm -f mysql backend-app 2>/dev/null || true
+                    if docker compose version >/dev/null 2>&1; then DC="docker compose"; else DC="docker-compose"; fi
 
-                    # Redéployer MySQL + backend-app avec docker-compose
-                    docker-compose down || true
-                    docker-compose pull backend-app
-                    docker-compose up -d
-                    docker-compose ps
+                    docker rm -f mysql backend-app 2>/dev/null || true
+                    $DC down || true
+                    $DC pull backend-app
+                    $DC up -d
+                    $DC ps
                 '''
             }
         }
