@@ -10,11 +10,6 @@ pipeline {
         REGISTRY     = 'localhost:5000'
         DOCKER_CREDS = 'registry-credentials'   // ID du credential Jenkins (Username with password)
 
-        // --- MySQL ---
-        NETWORK        = 'devops-net'
-        MYSQL_DB       = 'springdb'
-        MYSQL_ROOT_PWD = 'root'
-
         // Port exposé sur la VM (8080 est déjà pris par Jenkins)
         APP_PORT     = '8089'
     }
@@ -68,62 +63,18 @@ pipeline {
             }
         }
 
-        stage('Déploiement MySQL') {
+        stage('Déploiement Docker Compose') {
             steps {
                 sh '''
-                    # Réseau commun mysql <-> backend-app
-                    docker network inspect $NETWORK >/dev/null 2>&1 || docker network create $NETWORK
+                    # Supprimer les anciens conteneurs lancés avec docker run (évite le conflit de noms)
+                    docker rm -f mysql backend-app 2>/dev/null || true
 
-                    # Lancer MySQL (ou le redémarrer s'il existe déjà, pour garder les données)
-                    if [ -n "$(docker ps -aq -f name=^mysql$)" ]; then
-                        docker start mysql
-                        docker network connect $NETWORK mysql 2>/dev/null || true
-                    else
-                        docker run -d --name mysql \
-                            --network $NETWORK \
-                            -e MYSQL_ROOT_PASSWORD=$MYSQL_ROOT_PWD \
-                            -e MYSQL_DATABASE=$MYSQL_DB \
-                            -v mysql-data:/var/lib/mysql \
-                            mysql:8.0
-                    fi
-
-                    # Attendre que MySQL soit prêt
-                    for i in $(seq 1 30); do
-                        if docker exec mysql mysqladmin ping -h localhost -uroot -p"$MYSQL_ROOT_PWD" --silent; then
-                            echo "MySQL est prêt"
-                            exit 0
-                        fi
-                        sleep 2
-                    done
-                    echo "MySQL n'a pas démarré à temps"
-                    exit 1
+                    # Redéployer MySQL + backend-app avec docker-compose
+                    docker-compose down || true
+                    docker-compose pull backend-app
+                    docker-compose up -d
+                    docker-compose ps
                 '''
-            }
-        }
-
-        stage('Déploiement backend-app') {
-            steps {
-                withCredentials([usernamePassword(credentialsId: env.DOCKER_CREDS,
-                                                  usernameVariable: 'REG_USER',
-                                                  passwordVariable: 'REG_PASS')]) {
-                    sh '''
-                        # 1. Arrêter et supprimer l'ancien conteneur s'il existe
-                        docker stop backend-app 2>/dev/null || true
-                        docker rm   backend-app 2>/dev/null || true
-
-                        # 2. Récupérer l'image publiée
-                        docker pull $REGISTRY/$IMAGE_NAME:$IMAGE_TAG
-
-                        # 3. Lancer le nouveau conteneur
-                        docker run -d --name backend-app \
-                            --network $NETWORK \
-                            -p $APP_PORT:8080 \
-                            -e SPRING_DATASOURCE_URL="jdbc:mysql://mysql:3306/$MYSQL_DB?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true" \
-                            -e SPRING_DATASOURCE_USERNAME=root \
-                            -e SPRING_DATASOURCE_PASSWORD=$MYSQL_ROOT_PWD \
-                            $REGISTRY/$IMAGE_NAME:$IMAGE_TAG
-                    '''
-                }
             }
         }
 
